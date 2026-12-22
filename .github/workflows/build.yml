@@ -135,7 +135,7 @@ jobs:
   build-fallback:
     needs: [resolve, build]
     if: >-
-      !cancelled() &&
+      always() &&
       needs.resolve.outputs.build == 'true' &&
       (needs.build.result == 'cancelled' || needs.build.result == 'failure')
     runs-on: ${{ (inputs.runner == 'macos-15-intel' && 'macos-15') || 'macos-15-intel' }}
@@ -187,7 +187,7 @@ jobs:
   publish:
     needs: [resolve, test, build, build-fallback]
     if: >-
-      !cancelled() &&
+      always() &&
       needs.resolve.outputs.build == 'true' &&
       needs.test.result == 'success' &&
       (needs.build.result == 'success' || needs.build-fallback.result == 'success')
