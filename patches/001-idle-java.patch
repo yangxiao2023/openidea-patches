@@ -1,0 +1,427 @@
+diff --git a/crates/ide-core/src/settings.rs b/crates/ide-core/src/settings.rs
+index 01f162e..06bdfde 100644
+--- a/crates/ide-core/src/settings.rs
++++ b/crates/ide-core/src/settings.rs
+@@ -1315,6 +1315,8 @@ pub struct GeneralSettings {
+     /// Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`.
+     pub hibernate_inactive_tabs: bool,
+     pub hibernate_inactive_tabs_minutes: u32,
++    pub idle_java_enabled: bool,
++    pub idle_java_minutes: u32,
+     pub date_format: DateFormatSettings,
+     /// File › Power Save Mode: no automatic popups (completion, parameter info,
+     /// quick documentation) or background highlighting (usages, code vision).
+@@ -1347,6 +1349,8 @@ impl Default for GeneralSettings {
+             idle_seconds: 15,
+             hibernate_inactive_tabs: false,
+             hibernate_inactive_tabs_minutes: 30,
++            idle_java_enabled: true,
++            idle_java_minutes: 240,
+             date_format: DateFormatSettings::default(),
+             power_save_mode: false,
+             project_name: String::new(),
+diff --git a/crates/ide-lsp/src/lib.rs b/crates/ide-lsp/src/lib.rs
+index b51160c..010820c 100644
+--- a/crates/ide-lsp/src/lib.rs
++++ b/crates/ide-lsp/src/lib.rs
+@@ -6605,6 +6605,29 @@ impl LspManager {
+         Ok(())
+     }
+ 
++    /// Do not interrupt an import, a manual restart or a concurrent reconfiguration.
++    pub async fn pause_idle_java(&self, id: ide_core::ServerId) -> bool {
++        let Ok(_lock) = self.reconfigure_lock.try_lock() else { return false };
++        let server = self.servers.lock().iter().find(|s| s.id == id && s.name == "java-analyzer").cloned();
++        let Some(s) = server else { return false };
++        if s.status() != ide_core::event::ServerStatus::Ready || s.running().is_none() {
++            return false;
++        }
++        self.stop_instance(&s, true).await;
++        s.status() == ide_core::event::ServerStatus::Stopped
++    }
++
++    /// A document open may already have woken it. Never restart a live instance.
++    pub async fn wake_idle_java(&self, id: ide_core::ServerId) {
++        let _lock = self.reconfigure_lock.lock().await;
++        let server = self.servers.lock().iter().find(|s| s.id == id && s.name == "java-analyzer").cloned();
++        if let Some(s) = server
++            && s.status() == ide_core::event::ServerStatus::Stopped
++        {
++            self.ensure_started(&s);
++        }
++    }
++
+     /// Gracefully stops the current instance (`shutdown` + `exit`, then kill).
+     async fn stop_instance(&self, server: &Arc<Server>, final_stop: bool) {
+         let Some(run) = server.begin_stop(&self.sink, final_stop) else {
+diff --git a/crates/ide-lsp/tests/integration/mock_server.rs b/crates/ide-lsp/tests/integration/mock_server.rs
+index 6b20df9..3390d79 100644
+--- a/crates/ide-lsp/tests/integration/mock_server.rs
++++ b/crates/ide-lsp/tests/integration/mock_server.rs
+@@ -14915,3 +14915,25 @@ async fn lsp_only_range_format_uses_ready_server_and_does_not_wait_for_startup()
+     assert_eq!(s.requested("textDocument/rangeFormatting").len(), 1);
+     h.mgr.shutdown_all().await;
+ }
++
++#[tokio::test(flavor = "multi_thread")]
++async fn idle_java_pauses_only_ready_analyzers_and_resumes_once() {
++    let h = harness(&[("java-analyzer", incremental_caps()), ("other", incremental_caps())]);
++    let _doc = h.open("example.mk", "example");
++    h.wait_status("java-analyzer", ServerStatus::Ready).await;
++    h.wait_status("other", ServerStatus::Ready).await;
++    let id = |name: &str| h.mgr.servers().into_iter().find(|s| s.name == name).unwrap().id;
++    let java = id("java-analyzer");
++    assert!(!h.mgr.pause_idle_java(id("other")).await);
++    assert!(h.mgr.pause_idle_java(java).await);
++    assert!(!h.mgr.pause_idle_java(java).await);
++    h.wait_status("java-analyzer", ServerStatus::Stopped).await;
++    let analyzer = h.launcher.state("java-analyzer");
++    assert_eq!(analyzer.requested("shutdown").len(), 1);
++    h.mgr.wake_idle_java(java).await;
++    h.wait_status("java-analyzer", ServerStatus::Ready).await;
++    h.mgr.wake_idle_java(java).await;
++    assert_eq!(analyzer.launches.load(Ordering::SeqCst), 2);
++    assert_eq!(h.launcher.state("other").launches.load(Ordering::SeqCst), 1);
++    h.mgr.shutdown_all().await;
++}
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 9a6ac87..448e730 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -296,6 +296,7 @@ pub fn run() {
+         windows::create_main_window(app.handle())?;
+         windows::ready_for_cli(app.handle());
+         window_groups::spawn_hibernation_loop(app.handle().clone());
++        window_groups::idle_java::start(app.handle().clone());
+         jump_list::refresh(app.handle(), app.state::<AppState>().recent.list());
+         Ok(())
+     })
+@@ -317,6 +318,7 @@ pub fn run() {
+             }
+         }
+         tauri::WindowEvent::Focused(true) => {
++            window_groups::idle_java::focus_changed(window.app_handle(), window.label());
+             application_focus::changed(window.app_handle(), true);
+             #[cfg(windows)]
+             window_display::remember(window);
+@@ -326,7 +328,10 @@ pub fn run() {
+             #[cfg(target_os = "macos")]
+             window_groups::focused(window.app_handle(), window.label());
+         }
+-        tauri::WindowEvent::Focused(false) => application_focus::changed(window.app_handle(), false),
++        tauri::WindowEvent::Focused(false) => {
++            window_groups::idle_java::focus_changed(window.app_handle(), window.label());
++            application_focus::changed(window.app_handle(), false);
++        }
+         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+             window_groups::frame_changed(window.app_handle(), window.label());
+             #[cfg(windows)]
+diff --git a/src-tauri/src/window_groups.rs b/src-tauri/src/window_groups.rs
+index b5c49a2..220e614 100644
+--- a/src-tauri/src/window_groups.rs
++++ b/src-tauri/src/window_groups.rs
+@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
+ 
+ #[cfg(not(target_os = "macos"))]
+ mod frames;
++pub(crate) mod idle_java;
+ 
+ type Group = ide_workspace::window_groups::WindowGroup;
+ 
+@@ -1605,6 +1606,11 @@ pub fn can_hibernate(app: &AppHandle, label: &str) -> Result<(), &'static str> {
+     if app.get_webview_window(label).is_none() {
+         return Err("Window is not open");
+     }
++    can_release_resources(app, label)
++}
++
++fn can_release_resources(app: &AppHandle, label: &str) -> Result<(), &'static str> {
++    let state = app.state::<WindowsState>();
+     let host = app.state::<AppState>();
+     if host.remote_dev.get(label).is_some() {
+         return Err("Cannot hibernate a remote project tab");
+diff --git a/src-tauri/src/window_groups/idle_java.rs b/src-tauri/src/window_groups/idle_java.rs
+new file mode 100644
+index 0000000..48adcbf
+--- /dev/null
++++ b/src-tauri/src/window_groups/idle_java.rs
+@@ -0,0 +1,105 @@
++//! Release only the local Java analyzer. Keep the project and editor views alive.
++mod policy;
++
++use super::{AppState, WindowsState, can_release_resources};
++use crate::state::Project;
++use ide_core::{ServerId, event::ServerStatus};
++use std::collections::{HashMap, HashSet};
++use std::sync::{Arc, Weak};
++use std::time::{Duration, SystemTime};
++use tauri::{AppHandle, Manager};
++use tokio::sync::mpsc;
++
++struct Focus(mpsc::UnboundedSender<String>);
++
++pub(crate) fn focus_changed(app: &AppHandle, label: &str) {
++    if let Some(focus) = app.try_state::<Focus>() {
++        let _ = focus.0.send(label.to_owned());
++    }
++}
++
++struct Entry {
++    project: Weak<Project>,
++    since: SystemTime,
++    paused: HashSet<ServerId>,
++}
++
++pub(crate) fn start(app: AppHandle) {
++    let (tx, mut rx) = mpsc::unbounded_channel();
++    app.manage(Focus(tx));
++    tauri::async_runtime::spawn(async move {
++        let mut windows: HashMap<String, Entry> = HashMap::new();
++        let mut tick = tokio::time::interval(Duration::from_secs(15));
++        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++        loop {
++            let changed = tokio::select! {
++                _ = tick.tick() => None,
++                Some(label) = rx.recv() => Some(label),
++            };
++            let Some(state) = app.try_state::<WindowsState>() else { break };
++            if state.quitting() {
++                break;
++            }
++            let Some(host) = app.try_state::<AppState>() else { break };
++            let (enabled, minutes) = {
++                let general = &host.global_settings.effective().general;
++                (general.idle_java_enabled, general.idle_java_minutes)
++            };
++            let labels = host.host.windows();
++            windows.retain(|label, _| labels.contains(label));
++            for label in labels {
++                if changed.as_ref().is_some_and(|other| *other != label) || state.is_closing(&label) {
++                    continue;
++                }
++                let Ok(project) = host.project(&label) else { continue };
++                let Some(window) = app.get_webview_window(&label) else { continue };
++                if project.light || host.remote_dev.get(&label).is_some() || !project.views.contains(&label) {
++                    continue;
++                }
++                let Ok(focused) = window.is_focused() else { continue };
++                let now = SystemTime::now();
++                let identity = Arc::downgrade(&project);
++                if windows.get(&label).is_some_and(|entry| !entry.project.ptr_eq(&identity)) {
++                    windows.remove(&label);
++                }
++                let entry = windows.entry(label.clone()).or_insert_with(|| Entry {
++                    project: identity,
++                    since: now,
++                    paused: HashSet::new(),
++                });
++                if changed.is_some() || focused || !enabled || project.views.windows().len() > 1 {
++                    entry.since = now;
++                    if focused || !enabled || project.views.windows().len() > 1 {
++                        for id in std::mem::take(&mut entry.paused) {
++                            if host.require_trust(&label).is_ok() && !state.quitting() {
++                                project.lsp.wake_idle_java(id).await;
++                            }
++                        }
++                    }
++                    continue;
++                }
++                if !policy::due(entry.since, now, minutes) || host.require_trust(&label).is_err() {
++                    continue;
++                }
++                let servers = project.lsp.servers();
++                entry.paused.retain(|id| servers.iter().any(|s| s.id == *id && s.status == ServerStatus::Stopped));
++                for server in servers {
++                    if server.name != "java-analyzer" || server.status != ServerStatus::Ready {
++                        continue;
++                    }
++                    if state.quitting() || state.is_closing(&label)
++                        || can_release_resources(&app, &label).is_err()
++                        || window.is_focused().unwrap_or(true)
++                        || !host.project(&label).is_ok_and(|current| Arc::ptr_eq(&current, &project))
++                    {
++                        break;
++                    }
++                    if project.lsp.pause_idle_java(server.id).await {
++                        entry.paused.insert(server.id);
++                        tracing::info!(label, minutes, "paused idle java-analyzer");
++                    }
++                }
++            }
++        }
++    });
++}
+diff --git a/src-tauri/src/window_groups/idle_java/policy.rs b/src-tauri/src/window_groups/idle_java/policy.rs
+new file mode 100644
+index 0000000..0663961
+--- /dev/null
++++ b/src-tauri/src/window_groups/idle_java/policy.rs
+@@ -0,0 +1,31 @@
++//! Only automatically paused instances belong to this policy.
++use std::time::{Duration, SystemTime};
++
++pub(super) fn due(since: SystemTime, now: SystemTime, minutes: u32) -> bool {
++    let timeout = Duration::from_secs(u64::from(minutes.clamp(1, 1440)) * 60);
++    now.duration_since(since).is_ok_and(|idle| idle >= timeout)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn threshold_and_live_changes() {
++        let start = SystemTime::UNIX_EPOCH;
++        let after = |s| start + Duration::from_secs(s);
++        assert!(!due(start, after(14399), 240));
++        assert!(due(start, after(14400), 240));
++        assert!(due(start, after(900), 15));
++        assert!(!due(start, after(900), 16));
++        assert!(!due(after(900), after(901), 15));
++    }
++
++    #[test]
++    fn clamps_limits_and_ignores_clock_rollback() {
++        let start = SystemTime::UNIX_EPOCH;
++        assert!(!due(start, start, 0));
++        assert!(due(start, start + Duration::from_secs(86400), u32::MAX));
++        assert!(!due(start + Duration::from_secs(60), start, 1));
++    }
++}
+diff --git a/src/bindings.ts b/src/bindings.ts
+index bcc021e..ee9557b 100644
+--- a/src/bindings.ts
++++ b/src/bindings.ts
+@@ -12459,6 +12459,8 @@ export type GeneralSettings = {
+ 	/**  Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`. */
+ 	hibernateInactiveTabs?: boolean,
+ 	hibernateInactiveTabsMinutes?: number,
++	idleJavaEnabled?: boolean,
++	idleJavaMinutes?: number,
+ 	dateFormat?: DateFormatSettings,
+ 	/**
+ 	 *  File › Power Save Mode: no automatic popups (completion, parameter info,
+diff --git a/src/features/settings/__tests__/behavior.test.ts b/src/features/settings/__tests__/behavior.test.ts
+index 01cfc33..e12ed19 100644
+--- a/src/features/settings/__tests__/behavior.test.ts
++++ b/src/features/settings/__tests__/behavior.test.ts
+@@ -339,6 +339,21 @@ it("keeps idle tab hibernation off by default and clamps its idle time to 1–14
+   expect(minutes("soon")).toBe(30);
+ });
+ 
++it("configures idle Java independently of project tab hibernation", () => {
++  const defaults = validateSettings({}).general;
++  expect(defaults.idleJavaEnabled).toBe(true);
++  expect(defaults.idleJavaMinutes).toBe(240);
++  const general = validateSettings({ general: { idleJavaEnabled: false, idleJavaMinutes: 45 } }).general;
++  expect(general.idleJavaEnabled).toBe(false);
++  expect(general.idleJavaMinutes).toBe(45);
++  expect(general.hibernateInactiveTabs).toBe(false);
++  expect(general.hibernateInactiveTabsMinutes).toBe(30);
++  const minutes = (idleJavaMinutes: unknown) => validateGeneralExtras({ idleJavaMinutes }).idleJavaMinutes;
++  expect(minutes(0)).toBe(1);
++  expect(minutes(5000)).toBe(1440);
++  expect(minutes("later")).toBe(240);
++});
++
+ it("clamps projectColorStrength to 10–70% and scales the header wash only when it leaves the 22% default", () => {
+   expect(validateAppearanceExtras({}).projectColorStrength).toBe(22);
+   expect(validateAppearanceExtras({ projectColorStrength: 2 }).projectColorStrength).toBe(10);
+diff --git a/src/features/settings/model/behaviorSchema.ts b/src/features/settings/model/behaviorSchema.ts
+index 5592110..be84e84 100644
+--- a/src/features/settings/model/behaviorSchema.ts
++++ b/src/features/settings/model/behaviorSchema.ts
+@@ -187,6 +187,8 @@ export interface GeneralExtras {
+   /** Hibernate background project tabs after `hibernateInactiveTabsMinutes` without focus. */
+   hibernateInactiveTabs: boolean;
+   hibernateInactiveTabsMinutes: number;
++  idleJavaEnabled: boolean;
++  idleJavaMinutes: number;
+   dateFormat: DateFormatValid;
+ }
+ 
+@@ -291,6 +293,8 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
+   idleSeconds: 15,
+   hibernateInactiveTabs: false,
+   hibernateInactiveTabsMinutes: 30,
++  idleJavaEnabled: true,
++  idleJavaMinutes: 240,
+   dateFormat: { overrideSystem: false, pattern: "dd.MM.yyyy", use24Hour: true, pretty: true },
+ };
+ 
+@@ -454,6 +458,8 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
+       d.hibernateInactiveTabsMinutes,
+       HIBERNATE_TAB_MINUTES_LIMITS,
+     ),
++    idleJavaEnabled: bool(g.idleJavaEnabled, d.idleJavaEnabled),
++    idleJavaMinutes: int(g.idleJavaMinutes, d.idleJavaMinutes, HIBERNATE_TAB_MINUTES_LIMITS),
+     dateFormat: {
+       overrideSystem: bool(df.overrideSystem, d.dateFormat.overrideSystem),
+       pattern: typeof df.pattern === "string" && df.pattern.trim() ? df.pattern : d.dateFormat.pattern,
+diff --git a/src/features/settings/pages/behavior.tsx b/src/features/settings/pages/behavior.tsx
+index 34cf81d..df7cc29 100644
+--- a/src/features/settings/pages/behavior.tsx
++++ b/src/features/settings/pages/behavior.tsx
+@@ -1588,6 +1588,22 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
+               },
+             ],
+           },
++          {
++            kind: "toggle",
++            key: "general.idleJavaEnabled",
++            label: "Pause java-analyzer in inactive windows",
++            hint: "Keep the project open and restart its Java analyzer on focus. Windows with unsaved changes, terminals, running tasks or debug sessions stay awake.",
++            children: [
++              {
++                kind: "number",
++                key: "general.idleJavaMinutes",
++                label: "After not being focused for",
++                ...HIBERNATE_TAB_MINUTES_LIMITS,
++                integer: true,
++                unit: "minutes",
++              },
++            ],
++          },
+         ],
+       },
+     ],
+diff --git a/src/platform/locales/text/en.json b/src/platform/locales/text/en.json
+index 2b6ee07..63715b9 100644
+--- a/src/platform/locales/text/en.json
++++ b/src/platform/locales/text/en.json
+@@ -3225,6 +3225,7 @@
+   "Keep local scheduler running in background when editor windows close": "Keep local scheduler running in background when editor windows close",
+   "Keep override": "Keep override",
+   "Keep remote daemon alive across disconnects while schedules are active": "Keep remote daemon alive across disconnects while schedules are active",
++  "Keep the project open and restart its Java analyzer on focus. Windows with unsaved changes, terminals, running tasks or debug sessions stay awake.": "Keep the project open and restart its Java analyzer on focus. Windows with unsaved changes, terminals, running tasks or debug sessions stay awake.",
+   "Keep the token": "Keep the token",
+   "Keep this project running on {host} so you can reconnect later, or stop it and end its terminals, runs and agent tasks.": "Keep this project running on {host} so you can reconnect later, or stop it and end its terminals, runs and agent tasks.",
+   "Keeps active local schedules running after the last window closes.": "Keeps active local schedules running after the last window closes.",
+@@ -4459,6 +4460,7 @@
+   "Pause Indexing": "Pause Indexing",
+   "Pause Output": "Pause Output",
+   "Pause Schedule": "Pause Schedule",
++  "Pause java-analyzer in inactive windows": "Pause java-analyzer in inactive windows",
+   "Pause metrics": "Pause metrics",
+   "Pause or Resume in Unity": "Pause or Resume in Unity",
+   "Pause replay": "Pause replay",
+diff --git a/src/platform/locales/text/zh.json b/src/platform/locales/text/zh.json
+index 6f79bdb..2c178d6 100644
+--- a/src/platform/locales/text/zh.json
++++ b/src/platform/locales/text/zh.json
+@@ -5931,6 +5931,7 @@
+   "Jupyter variables": "Jupyter 变量",
+   "Just Restart": "仅重启",
+   "Just now": "刚刚",
++  "Keep the project open and restart its Java analyzer on focus. Windows with unsaved changes, terminals, running tasks or debug sessions stay awake.": "保留项目窗口，切回时自动恢复 Java 分析器。有未保存的更改、终端、运行任务或调试会话时跳过休眠。",
+   "Keep": "保留",
+   "Keep Backend Running": "保持后端运行",
+   "Keep Both": "保留两个",
+@@ -8247,6 +8248,7 @@
+   "Pattern expected": "缺少模式",
+   "Pattern:": "模式：",
+   "Patterns": "模式",
++  "Pause java-analyzer in inactive windows": "在后台窗口中休眠 java-analyzer",
+   "Pause": "暂停",
+   "Pause All": "全部暂停",
+   "Pause Indexing": "暂停编制索引",

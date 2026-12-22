@@ -1,0 +1,138 @@
+name: OpenIDEA macOS ARM64
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Official stable tag (blank for latest)
+        required: false
+        type: string
+  schedule:
+    - cron: '17 2 * * *'
+  push:
+    branches: [main]
+    paths: ['patches/**', 'scripts/**', '.github/workflows/build.yml']
+
+permissions:
+  contents: read
+concurrency:
+  group: openidea-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+      release: ${{ steps.version.outputs.release }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          base=repos/l0ng-ai/openidea
+          tag="${REQUESTED:-$(gh api "$base/releases/latest" --jq .tag_name)}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "$base/releases/tags/$tag" | jq -e '(.draft or .prerelease) | not' >/dev/null
+          commit=$(gh api "$base/commits/$tag" --jq .sha)
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          release="$tag-idle.${GITHUB_SHA:0:8}"
+          build=true
+          if gh release view "$release" -R "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
+            build=false
+          fi
+          printf 'tag=%s\ncommit=%s\nrelease=%s\nbuild=%s\n' "$tag" "$commit" "$release" "$build" >> "$GITHUB_OUTPUT"
+          echo "OpenIDEA $tag ($commit), build=$build" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: l0ng-ai/openidea
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: upstream
+          persist-credentials: false
+      - run: bash scripts/apply.sh upstream
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with: { toolchain: stable }
+      - run: |
+          printf '#[path = "src-tauri/src/window_groups/idle_java/policy.rs"] mod policy;\n' > idle_test.rs
+          rustc --edition 2024 --test idle_test.rs -o "$RUNNER_TEMP/idle_test"
+          "$RUNNER_TEMP/idle_test"
+          cargo test --locked -p ide-lsp --test integration idle_java_pauses_only_ready_analyzers -- --nocapture | tee "$RUNNER_TEMP/tests"
+          grep -q '1 passed' "$RUNNER_TEMP/tests"
+        shell: bash
+        working-directory: upstream
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 150
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      TARGET: aarch64-apple-darwin
+      CARGO_INCREMENTAL: '0'
+      OPENIDEA_BUILD: ${{ needs.resolve.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: l0ng-ai/openidea
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: upstream
+          persist-credentials: false
+      - run: bash scripts/apply.sh upstream
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with: { version: 11, package_json_file: upstream/package.json }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with: { toolchain: stable, targets: aarch64-apple-darwin }
+      - name: Check preferences and build app
+        working-directory: upstream
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vitest run src/features/settings/__tests__/behavior.test.ts
+          pnpm exec tauri build --target "$TARGET" --bundles app --config '{"productName":"OpenIDEA Custom","bundle":{"createUpdaterArtifacts":false}}'
+      - name: Package personal build
+        run: bash scripts/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac-arm64
+          path: out/
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    needs: [resolve, test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: mac-arm64, path: out }
+      - name: Publish validated build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.resolve.outputs.release }}
+          UPSTREAM: ${{ needs.resolve.outputs.commit }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          cd out
+          sha256sum -c SHA256SUMS
+          gh release create "$RELEASE" *.dmg SHA256SUMS -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "OpenIDEA Custom $TAG · Apple Silicon" \
+            --notes "非官方自用构建，基于 [OpenIDEA $TAG](https://github.com/l0ng-ai/openidea/commit/$UPSTREAM)。补丁版本 $GITHUB_SHA。Java 分析器默认闲置 240 分钟休眠，可在常规 → 内存中修改或关闭。仅临时签名，未经 Apple 公证。请勿与官方版同时运行。"
