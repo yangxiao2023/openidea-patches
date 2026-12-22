@@ -6,7 +6,7 @@ out_dir="${OUT_DIR:-out}"
 app="$upstream_dir/target/$TARGET/release/bundle/macos/OpenIDEA Custom.app"
 test -x "$app/Contents/MacOS/openidea"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" == "${TAG#v}" ]]
-lipo -verify_arch arm64 "$app/Contents/MacOS/openidea"
+lipo "$app/Contents/MacOS/openidea" -verify_arch arm64
 codesign --force --sign - --entitlements "$upstream_dir/src-tauri/Entitlements.plist" "$app"
 codesign --verify --deep --strict "$app"
 stage_root=$(mktemp -d "${RUNNER_TEMP:-/tmp}/openidea-pkg.XXXXXX")

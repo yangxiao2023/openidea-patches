@@ -87,7 +87,7 @@ jobs:
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       TARGET: aarch64-apple-darwin
@@ -139,7 +139,7 @@ jobs:
       needs.resolve.outputs.build == 'true' &&
       (needs.build.result == 'cancelled' || needs.build.result == 'failure')
     runs-on: ${{ (inputs.runner == 'macos-15-intel' && 'macos-15') || 'macos-15-intel' }}
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       TARGET: aarch64-apple-darwin
