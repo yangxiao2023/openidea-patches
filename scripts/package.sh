@@ -26,7 +26,7 @@ rm -f "$out_dir/$tarball" "$out_dir/$tarball.sig"
 if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" || -n "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]]; then
   COPYFILE_DISABLE=1 tar -czf "$out_dir/$tarball" -C "$stage_root/image" "OpenIDEA Custom.app"
   abs_tarball=$(cd "$out_dir" && pwd)/"$tarball"
-  (cd "$upstream_dir" && pnpm exec tauri signer sign --app-version "${TAG#v}" "$abs_tarball")
+  (cd "$upstream_dir" && TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" pnpm exec tauri signer sign --app-version "${TAG#v}" "$abs_tarball" < /dev/null)
   test -s "$out_dir/$tarball.sig"
 fi
 
