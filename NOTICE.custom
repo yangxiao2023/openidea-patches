@@ -1,5 +1,5 @@
 OpenIDEA Custom is an unofficial build of OpenIDEA (https://github.com/l0ng-ai/openidea).
-Modified by yangxiao2023 to add configurable window-idle Java analyzer suspension
-and automatic resume. The release identifies the exact base and patch commits.
-Source changes are in patches/001-idle-java.patch under the Apache License 2.0.
+Modified by yangxiao2023 to add configurable window-idle Java analyzer suspension,
+automatic resume, and a custom updater endpoint. The release identifies the exact base
+and patch commits. Source changes are in patches/ under the Apache License 2.0.
 This build is not endorsed by OpenIDEA or JetBrains.

@@ -20,4 +20,14 @@ file="OpenIDEA-Custom-$TAG-arm64.dmg"
 rm -f "$out_dir/$file"
 hdiutil create -volname 'OpenIDEA Custom' -srcfolder "$stage_root/image" -format UDZO "$out_dir/$file"
 hdiutil verify "$out_dir/$file"
+
+tarball="OpenIDEA-Custom-$TAG-arm64.app.tar.gz"
+rm -f "$out_dir/$tarball" "$out_dir/$tarball.sig"
+if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" || -n "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]]; then
+  COPYFILE_DISABLE=1 tar -czf "$out_dir/$tarball" -C "$stage_root/image" "OpenIDEA Custom.app"
+  abs_tarball=$(cd "$out_dir" && pwd)/"$tarball"
+  (cd "$upstream_dir" && pnpm exec tauri signer sign --app-version "${TAG#v}" "$abs_tarball")
+  test -s "$out_dir/$tarball.sig"
+fi
+
 (cd "$out_dir" && shasum -a 256 "$file" > SHA256SUMS)

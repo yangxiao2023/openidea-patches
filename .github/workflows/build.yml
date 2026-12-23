@@ -121,9 +121,11 @@ jobs:
         working-directory: upstream
         run: |
           pnpm install --frozen-lockfile
-          pnpm exec vitest run src/features/settings/__tests__/behavior.test.ts
+          pnpm exec vitest run src/features/settings/__tests__/behavior.test.ts src/features/settings/__tests__/updatesBody.test.tsx
           pnpm exec tauri build --target "$TARGET" --bundles app --config '{"productName":"OpenIDEA Custom","bundle":{"createUpdaterArtifacts":false}}'
       - name: Package personal build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: bash scripts/package.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -173,9 +175,11 @@ jobs:
         working-directory: upstream
         run: |
           pnpm install --frozen-lockfile
-          pnpm exec vitest run src/features/settings/__tests__/behavior.test.ts
+          pnpm exec vitest run src/features/settings/__tests__/behavior.test.ts src/features/settings/__tests__/updatesBody.test.tsx
           pnpm exec tauri build --target "$TARGET" --bundles app --config '{"productName":"OpenIDEA Custom","bundle":{"createUpdaterArtifacts":false}}'
       - name: Package personal build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: bash scripts/package.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -214,6 +218,30 @@ jobs:
             echo "Release $RELEASE already published; skipping."
             exit 0
           fi
-          gh release create "$RELEASE" *.dmg SHA256SUMS -R "$GITHUB_REPOSITORY" \
+          assets=(*.dmg SHA256SUMS)
+          tarball="OpenIDEA-Custom-$TAG-arm64.app.tar.gz"
+          if [[ -s "$tarball" && -s "$tarball.sig" ]]; then
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/$tarball"
+            sig=$(tr -d '\r\n' < "$tarball.sig")
+            jq -n \
+              --arg version "${TAG#v}" \
+              --arg notes "OpenIDEA Custom $TAG (based on upstream $TAG). Idle java-analyzer suspension enabled by default (240 min)." \
+              --arg notes_zh "OpenIDEA Custom $TAG（基于上游 $TAG），默认开启后台窗口 java-analyzer 闲置 240 分钟休眠，可在常规 → 内存中调整或关闭。" \
+              --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --arg sig "$sig" \
+              --arg url "$url" \
+              '{
+                version: $version,
+                notes: $notes,
+                "notes.zh-CN": $notes_zh,
+                pub_date: $pub_date,
+                platforms: {
+                  "darwin-aarch64": { signature: $sig, url: $url },
+                  "darwin-aarch64-app": { signature: $sig, url: $url }
+                }
+              }' > latest.json
+            assets+=("$tarball" "$tarball.sig" latest.json)
+          fi
+          gh release create "$RELEASE" "${assets[@]}" -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "OpenIDEA Custom $TAG · Apple Silicon" \
-            --notes "非官方自用构建，基于 [OpenIDEA $TAG](https://github.com/l0ng-ai/openidea/commit/$UPSTREAM)。补丁版本 $GITHUB_SHA。Java 分析器默认闲置 240 分钟休眠，可在常规 → 内存中修改或关闭。仅临时签名，未经 Apple 公证。请勿与官方版同时运行。"
+            --notes "非官方自用构建，基于 [OpenIDEA $TAG](https://github.com/l0ng-ai/openidea/commit/$UPSTREAM)。补丁版本 $GITHUB_SHA。Java 分析器默认闲置 240 分钟休眠，可在常规 → 内存中修改或关闭；应用内更新源已绑定本仓库。仅临时签名，未经 Apple 公证。请勿与官方版同时运行。"

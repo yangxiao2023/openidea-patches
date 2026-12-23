@@ -18,7 +18,7 @@ idleJavaMinutes = 240
 
 ## 获取安装包
 
-从 [Releases](../../releases) 下载 DMG 和 SHA256SUMS，在下载目录运行 `shasum -a 256 -c SHA256SUMS`。此版本为临时签名，未经 Apple Developer ID 签名和公证，macOS 可能阻止打开。保留官方安装包，先备份设置并退出官方版。自定义版与官方版使用同一应用标识和用户数据，请勿同时运行。通过本仓库 Releases 更新，安装官方更新会丢失补丁。需要回退时退出自定义版并打开官方版。
+从 [Releases](../../releases) 下载 DMG 和 SHA256SUMS，在下载目录运行 `shasum -a 256 -c SHA256SUMS`。此版本为临时签名，未经 Apple Developer ID 签名和公证，macOS 可能阻止打开。保留官方安装包，先备份设置并退出官方版。自定义版与官方版使用同一应用标识和用户数据，请勿同时运行。应用内更新源已绑定本仓库（`latest.json` 及自定义签名公钥），不会从官方通道自动覆盖补丁。需要回退时退出自定义版并打开官方版。
 
 ## 版本跟踪与验证
 
