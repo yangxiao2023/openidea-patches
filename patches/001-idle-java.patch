@@ -55,11 +55,11 @@ index b51160c..010820c 100644
      async fn stop_instance(&self, server: &Arc<Server>, final_stop: bool) {
          let Some(run) = server.begin_stop(&self.sink, final_stop) else {
 diff --git a/crates/ide-lsp/tests/integration/mock_server.rs b/crates/ide-lsp/tests/integration/mock_server.rs
-index 6b20df9..3390d79 100644
+index f7a0907..4857e52 100644
 --- a/crates/ide-lsp/tests/integration/mock_server.rs
 +++ b/crates/ide-lsp/tests/integration/mock_server.rs
-@@ -14915,3 +14915,25 @@ async fn lsp_only_range_format_uses_ready_server_and_does_not_wait_for_startup()
-     assert_eq!(s.requested("textDocument/rangeFormatting").len(), 1);
+@@ -16461,3 +16461,25 @@ async fn roslyn_defers_background_queries_and_fast_fallbacks_until_projects_load
+ 
      h.mgr.shutdown_all().await;
  }
 +
@@ -328,10 +328,10 @@ index 01cfc33..e12ed19 100644
    expect(validateAppearanceExtras({}).projectColorStrength).toBe(22);
    expect(validateAppearanceExtras({ projectColorStrength: 2 }).projectColorStrength).toBe(10);
 diff --git a/src/features/settings/model/behaviorSchema.ts b/src/features/settings/model/behaviorSchema.ts
-index 5592110..be84e84 100644
+index 72c0423..faf182b 100644
 --- a/src/features/settings/model/behaviorSchema.ts
 +++ b/src/features/settings/model/behaviorSchema.ts
-@@ -187,6 +187,8 @@ export interface GeneralExtras {
+@@ -191,6 +191,8 @@ export interface GeneralExtras {
    /** Hibernate background project tabs after `hibernateInactiveTabsMinutes` without focus. */
    hibernateInactiveTabs: boolean;
    hibernateInactiveTabsMinutes: number;
@@ -340,8 +340,8 @@ index 5592110..be84e84 100644
    dateFormat: DateFormatValid;
  }
  
-@@ -291,6 +293,8 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
-   idleSeconds: 15,
+@@ -317,6 +319,8 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
+   recentProjectsLimit: 0,
    hibernateInactiveTabs: false,
    hibernateInactiveTabsMinutes: 30,
 +  idleJavaEnabled: true,
@@ -349,7 +349,7 @@ index 5592110..be84e84 100644
    dateFormat: { overrideSystem: false, pattern: "dd.MM.yyyy", use24Hour: true, pretty: true },
  };
  
-@@ -454,6 +458,8 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
+@@ -483,6 +487,8 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
        d.hibernateInactiveTabsMinutes,
        HIBERNATE_TAB_MINUTES_LIMITS,
      ),
@@ -386,18 +386,18 @@ index 34cf81d..df7cc29 100644
        },
      ],
 diff --git a/src/platform/locales/text/en.json b/src/platform/locales/text/en.json
-index 2b6ee07..63715b9 100644
+index ed822f6..c8ffd6a 100644
 --- a/src/platform/locales/text/en.json
 +++ b/src/platform/locales/text/en.json
-@@ -3225,6 +3225,7 @@
+@@ -3549,6 +3549,7 @@
    "Keep local scheduler running in background when editor windows close": "Keep local scheduler running in background when editor windows close",
    "Keep override": "Keep override",
    "Keep remote daemon alive across disconnects while schedules are active": "Keep remote daemon alive across disconnects while schedules are active",
 +  "Keep the project open and restart its Java analyzer on focus. Windows with unsaved changes, terminals, running tasks or debug sessions stay awake.": "Keep the project open and restart its Java analyzer on focus. Windows with unsaved changes, terminals, running tasks or debug sessions stay awake.",
    "Keep the token": "Keep the token",
+   "Keep This Documentation": "Keep This Documentation",
    "Keep this project running on {host} so you can reconnect later, or stop it and end its terminals, runs and agent tasks.": "Keep this project running on {host} so you can reconnect later, or stop it and end its terminals, runs and agent tasks.",
-   "Keeps active local schedules running after the last window closes.": "Keeps active local schedules running after the last window closes.",
-@@ -4459,6 +4460,7 @@
+@@ -4864,6 +4865,7 @@
    "Pause Indexing": "Pause Indexing",
    "Pause Output": "Pause Output",
    "Pause Schedule": "Pause Schedule",
