@@ -7,14 +7,30 @@ app="$upstream_dir/target/$TARGET/release/bundle/macos/OpenIDEA Custom.app"
 test -x "$app/Contents/MacOS/openidea"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" == "${TAG#v}" ]]
 lipo "$app/Contents/MacOS/openidea" -verify_arch arm64
+sign_identity="${MACOS_SIGN_IDENTITY:--}"
+sign_args=(--force --sign "$sign_identity")
+if [[ "$sign_identity" != "-" ]]; then
+  if [[ -n "${MACOS_SIGN_KEYCHAIN:-}" ]]; then
+    sign_args+=(--keychain "$MACOS_SIGN_KEYCHAIN")
+  fi
+  sign_args+=(--timestamp=none)
+fi
 if [[ -d "$app/Contents/Frameworks" ]]; then
   for fw in "$app/Contents/Frameworks"/*.framework "$app/Contents/Frameworks"/*.dylib; do
     [[ -e "$fw" ]] || continue
-    codesign --force --sign - "$fw"
+    codesign "${sign_args[@]}" "$fw"
   done
 fi
-codesign --force --sign - --entitlements "$upstream_dir/src-tauri/Entitlements.plist" "$app"
+codesign "${sign_args[@]}" --entitlements "$upstream_dir/src-tauri/Entitlements.plist" "$app"
 codesign --verify --deep --strict "$app"
+if [[ "$sign_identity" != "-" ]]; then
+  req=$(codesign -d -r- "$app" 2>&1)
+  echo "$req"
+  if grep -q 'cdhash' <<< "$req"; then
+    echo 'Expected fixed certificate designated requirement, got cdhash' >&2
+    exit 1
+  fi
+fi
 stage_root=$(mktemp -d "${RUNNER_TEMP:-/tmp}/openidea-pkg.XXXXXX")
 trap 'rm -rf "$stage_root"' EXIT
 mkdir -p "$out_dir" "$stage_root/image"
